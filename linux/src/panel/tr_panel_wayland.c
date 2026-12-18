@@ -540,6 +540,10 @@ cleanup:
     if (p.surface) wl_surface_destroy(p.surface);
     if (p.cursor_surface) wl_surface_destroy(p.cursor_surface);
     if (p.cursor_theme && p.gfx.has_wlcursor) p.gfx.wl_cursor_theme_destroy(p.cursor_theme);
+    if (p.clip_source) wl_data_source_destroy(p.clip_source);
+    free(p.clip_text);
+    if (p.data_dev) wl_data_device_destroy(p.data_dev);
+    if (p.data_dev_mgr) wl_data_device_manager_destroy(p.data_dev_mgr);
     if (p.pointer) wl_pointer_destroy(p.pointer);
     if (p.keyboard) wl_keyboard_destroy(p.keyboard);
     if (p.seat) wl_seat_destroy(p.seat);

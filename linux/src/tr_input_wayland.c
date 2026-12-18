@@ -1,4 +1,5 @@
 #include "tr_input_wayland_internal.h"
+#include "portal/tr_portal.h"
 /* Linux evdev mouse button codes (<linux/input-event-codes.h>) */
 enum {
     TR_BTN_LEFT   = 0x110,
@@ -425,7 +426,7 @@ tr_input_t *tr_input_create_for_display(const char *display_id) {
     rebind_virtual_pointer_locked(in);
 
     tr_input_ensure_default_keymap(in);
-    if (in->xkb.num_layouts > 1u) {
+    if (in->vkbd_mgr && in->xkb.num_layouts > 1u) {
         sync_hypr_group_locked(in, false);
         tr_input_hypr_open_events(&in->hypr);
     }
@@ -560,14 +561,23 @@ void tr_input_mouse_move(tr_input_t *in, double norm_x, double norm_y) {
     const uint32_t x = (uint32_t)(norm_x * 65535.0 + 0.5);
     const uint32_t y = (uint32_t)(norm_y * 65535.0 + 0.5);
 
+    char portal_out[64] = {0};
+    bool used_wl = false;
     pthread_mutex_lock(&in->lock);
     tr_input_sync_events_locked(in, false, false);
     if (in->vptr && in->display) {
         zwlr_virtual_pointer_v1_motion_absolute(in->vptr, tr_input_now_ms(), x, y, 65535u, 65535u);
         zwlr_virtual_pointer_v1_frame(in->vptr);
         wl_display_flush(in->display);
+        used_wl = true;
+    } else if (in->target_output_name[0]) {
+        snprintf(portal_out, sizeof(portal_out), "%s", in->target_output_name);
     }
     pthread_mutex_unlock(&in->lock);
+
+    if (!used_wl) {
+        tr_portal_input_mouse_move(portal_out[0] ? portal_out : NULL, norm_x, norm_y);
+    }
 }
 
 void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
@@ -580,6 +590,8 @@ void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
         return;
     }
 
+    char portal_out[64] = {0};
+    bool used_wl = false;
     pthread_mutex_lock(&in->lock);
     tr_input_sync_events_locked(in, false, false);
     if (in->vptr && in->display) {
@@ -596,8 +608,15 @@ void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
             down ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
         zwlr_virtual_pointer_v1_frame(in->vptr);
         wl_display_flush(in->display);
+        used_wl = true;
+    } else if (in->target_output_name[0]) {
+        snprintf(portal_out, sizeof(portal_out), "%s", in->target_output_name);
     }
     pthread_mutex_unlock(&in->lock);
+
+    if (!used_wl) {
+        tr_portal_input_mouse_button(portal_out[0] ? portal_out : NULL, button_index, down);
+    }
 }
 
 void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
@@ -616,6 +635,8 @@ void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
     if (dy < -10000.0) dy = -10000.0;
     if (dy >  10000.0) dy =  10000.0;
 
+    char portal_out[64] = {0};
+    bool used_wl = false;
     pthread_mutex_lock(&in->lock);
     tr_input_sync_events_locked(in, false, false);
     if (in->vptr && in->display) {
@@ -633,8 +654,15 @@ void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
         }
         zwlr_virtual_pointer_v1_frame(in->vptr);
         wl_display_flush(in->display);
+        used_wl = true;
+    } else if (in->target_output_name[0]) {
+        snprintf(portal_out, sizeof(portal_out), "%s", in->target_output_name);
     }
     pthread_mutex_unlock(&in->lock);
+
+    if (!used_wl) {
+        tr_portal_input_mouse_wheel(portal_out[0] ? portal_out : NULL, dx, dy);
+    }
 }
 
 void tr_input_release_all(tr_input_t *in) {
@@ -642,7 +670,9 @@ void tr_input_release_all(tr_input_t *in) {
         return;
     }
 
+    bool need_portal_release = false;
     pthread_mutex_lock(&in->lock);
+    need_portal_release = (!in->vptr || !in->vkbd);
     if (in->display) {
         const uint32_t ts = tr_input_now_ms();
         bool need_flush = false;
@@ -686,6 +716,10 @@ void tr_input_release_all(tr_input_t *in) {
         }
     }
     pthread_mutex_unlock(&in->lock);
+
+    if (need_portal_release) {
+        tr_portal_input_release_all();
+    }
 }
 
 void tr_input_set_idle_inhibit(tr_input_t *in, bool active) {

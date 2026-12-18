@@ -25,8 +25,18 @@ void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d) {
     tr_jb_kv_int(jb, "refreshRate", d->refresh_hz > 0 ? d->refresh_hz : 60);
     tr_jb_kv_bool(jb, "primary", d->primary);
     tr_jb_kv_bool(jb, "isVirtual", d->headless);
+    tr_jb_kv_bool(jb, "canRestore", d->can_restore);
     if (!d->headless) {
+        tr_display_mode_t modes[128];
+        int mn = tr_capture_list_display_modes(d->id, modes, 128);
         tr_jb_kv_arr_begin(jb, "modes");
+        for (int i = 0; i < mn; ++i) {
+            tr_jb_arr_begin(jb);
+            tr_jb_int(jb, modes[i].logical_w);
+            tr_jb_int(jb, modes[i].logical_h);
+            tr_jb_int(jb, modes[i].scale);
+            tr_jb_arr_end(jb);
+        }
         tr_jb_arr_end(jb);
     }
     tr_jb_obj_end(jb);

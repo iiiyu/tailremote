@@ -1,5 +1,6 @@
 #include "tr_wayland_dnd_internal.h"
 #include "tr_proc.h"
+#include "portal/tr_portal.h"
 static pthread_mutex_t g_dnd_mu = PTHREAD_MUTEX_INITIALIZER;
 
 uint64_t tr_dnd_monotonic_ms(void) {
@@ -197,7 +198,7 @@ static void *dnd_pending_reaper_thread(void *arg) {
 tr_wl_dnd_result_t tr_wayland_dnd_drop(double norm_x, double norm_y,
                                        const char *display_id,
                                        const char *uri_list, size_t uri_len) {
-    if (!uri_list || uri_len == 0) {
+    if (!uri_list || uri_len == 0 || !tr_portal_is_hyprland()) {
         return TR_WL_DND_UNAVAILABLE;
     }
     if (!isfinite(norm_x)) norm_x = 0.5;

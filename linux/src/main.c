@@ -4,6 +4,8 @@
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "panel/tr_panel.h"
+#include "portal/tr_portal.h"
+#include "tr_settings.h"
 #include "tr_tailscale.h"
 
 #include <arpa/inet.h>
@@ -24,7 +26,7 @@
 #include <unistd.h>
 
 #ifndef TAILREMOTE_VERSION
-#define TAILREMOTE_VERSION "2.0.0"
+#define TAILREMOTE_VERSION "2.2.0"
 #endif
 
 static volatile sig_atomic_t g_stop = 0;
@@ -61,12 +63,13 @@ static void resolve_default_web_dir(char *out, size_t cap) {
 
 static void print_help(void) {
     printf(
-        "TailRemote %s (Linux / Omarchy native host)\n\n"
+        "TailRemote %s (Linux native host)\n\n"
         "Usage:\n"
         "  tailremote                  Open the native Wayland Hub UI (or 'up' when headless)\n"
-        "  tailremote panel [options]  Open the native Wayland / Omarchy Hub UI\n"
+        "  tailremote panel [options]  Open the native Wayland Hub UI\n"
         "  tailremote up [options]     Start the TailRemote host server\n"
-        "  tailremote status           Show Tailscale, display, encoder, and Omarchy status\n"
+        "  tailremote authorize        Grant & persist desktop Screen Share / Remote Control token\n"
+        "  tailremote status           Show Tailscale, display, encoder, and desktop status\n"
         "  tailremote --version, -v    Print version\n"
         "  tailremote --help, -h       Show this help\n\n"
         "Options for 'panel':\n"
@@ -78,7 +81,7 @@ static void print_help(void) {
         "  --port <N>                  Local HTTP listen port (default: 7442)\n"
         "  --https-port <N>            Tailscale Serve HTTPS port (default: 7443)\n"
         "  --web-dir <DIR>             Path to web/ static assets\n"
-        "  --headless                  Create a headless Hyprland output if no display exists\n"
+        "  --headless                  Create a virtual headless display if no physical monitor exists\n"
         "  --direct                    Direct Network mode (0.0.0.0 + session token auth)\n"
         "  --token <TOKEN>             Custom token for --direct mode\n"
         "  --no-serve                  Do not run 'tailscale serve --bg'\n"
@@ -276,8 +279,19 @@ static void print_local_diagnostics(void) {
 
     const char *pw_state = probe_pipewire_state();
     bool has_wl_clip = has_executable_in_path("wl-copy") && has_executable_in_path("wl-paste");
-    printf("Subsystems: pipewire=%s, wl-clipboard=%s\n",
-           pw_state, has_wl_clip ? "ok" : "missing");
+    if (tr_portal_is_hyprland()) {
+        printf("Subsystems: pipewire=%s, wl-clipboard=%s\n",
+               pw_state, has_wl_clip ? "ok" : "missing");
+    } else {
+        bool has_portal = tr_portal_is_available();
+        char saved_tok[64] = {0};
+        bool has_tok = tr_settings_load_portal_token(saved_tok, sizeof(saved_tok));
+        printf("Subsystems: pipewire=%s, portal=%s (token=%s), clipboard=%s\n",
+               pw_state,
+               has_portal ? "ok" : "missing",
+               has_tok ? "saved" : "prompt-on-connect",
+               has_portal ? "portal" : (has_wl_clip ? "wl-clipboard" : "missing"));
+    }
     printf("Logs:       journalctl --user -u tailremote-host.service -n 50 --no-pager\n");
 }
 
@@ -352,6 +366,26 @@ static const char *detect_platform_tag(const tr_jv_t *status_root) {
     if (detect_hyprland()) {
         return "linux/hyprland";
     }
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    if (desktop && str_contains_ci(desktop, "ubuntu")) {
+        return "linux/ubuntu";
+    }
+    if (desktop && str_contains_ci(desktop, "gnome")) {
+        return "linux/gnome";
+    }
+    FILE *osrel = fopen("/etc/os-release", "r");
+    if (osrel) {
+        char line[256];
+        bool is_ubuntu = false;
+        while (fgets(line, sizeof(line), osrel)) {
+            if (strncmp(line, "ID=ubuntu", 9) == 0) {
+                is_ubuntu = true;
+                break;
+            }
+        }
+        fclose(osrel);
+        if (is_ubuntu) return "linux/ubuntu";
+    }
     return "linux/wayland";
 }
 
@@ -376,6 +410,23 @@ static int cmd_status(int argc, char **argv) {
             printf("Status:     Unresponsive (timed out querying 127.0.0.1:%u/api/status)\n", (unsigned)port);
         } else {
             printf("Status:     Error (invalid response from 127.0.0.1:%u/api/status)\n", (unsigned)port);
+        }
+        /* When host isn't running yet, still probe local displays directly */
+        tr_display_t local_disps[16];
+        int ldn = tr_capture_list_displays(local_disps, 16);
+        if (ldn > 0) {
+            printf("Displays:   %d\n", ldn);
+            for (int i = 0; i < ldn; ++i) {
+                float sc = local_disps[i].scale > 0.1f ? local_disps[i].scale : 1.0f;
+                int lw = (int)((float)local_disps[i].width / sc + 0.5f);
+                int lh = (int)((float)local_disps[i].height / sc + 0.5f);
+                printf("  - %s (%dx%d, %dHz%s%s)\n",
+                       local_disps[i].name[0] ? local_disps[i].name : local_disps[i].id,
+                       lw, lh,
+                       local_disps[i].refresh_hz > 0 ? local_disps[i].refresh_hz : 60,
+                       local_disps[i].primary ? ", primary" : "",
+                       local_disps[i].headless ? ", virtual" : "");
+            }
         }
         print_local_diagnostics();
         return 1;
@@ -684,6 +735,54 @@ static int cmd_panel(int argc, char **argv) {
     return tr_panel_run(&cfg);
 }
 
+static int cmd_authorize(int argc, char **argv) {
+    bool headless = false;
+    for (int i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], "--headless") == 0) {
+            headless = true;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_help();
+            return 0;
+        } else {
+            fprintf(stderr, "Unknown option for authorize: %s\n", argv[i]);
+            return 1;
+        }
+    }
+    if (tr_portal_is_hyprland()) {
+        printf("Hyprland uses zero-prompt Wayland screencopy & virtual input; no portal token needed.\n");
+        return 0;
+    }
+    if (!tr_portal_is_available()) {
+        fprintf(stderr, "XDG Desktop Portal is not reachable on the current D-Bus session.\n");
+        return 1;
+    }
+    if (headless) {
+        (void)tr_portal_ensure_headless(1920, 1080, 60, 1.0f, NULL, 0);
+    }
+    printf("Requesting desktop %s, Remote Control & Clipboard permission...\n",
+           headless ? "Virtual Screen" : "Screen Share");
+    fflush(stdout);
+    tr_portal_stream_t st;
+    int fd = tr_portal_acquire_stream(headless ? "TAILREMOTE" : NULL, &st);
+    if (fd < 0) {
+        if (headless) (void)tr_portal_remove_headless("TAILREMOTE");
+        fprintf(stderr, "Authorization cancelled or failed.\n");
+        return 1;
+    }
+    close(fd);
+    tr_portal_release_session();
+    if (headless) {
+        (void)tr_portal_remove_headless("TAILREMOTE");
+    }
+    char tok[128] = {0};
+    bool saved = headless ? tr_settings_load_portal_virtual_token(tok, sizeof(tok))
+                          : tr_settings_load_portal_token(tok, sizeof(tok));
+    printf("Authorized PipeWire stream node %u (%dx%d). Restore token: %s\n",
+           st.pw_node_id, st.logical_w, st.logical_h,
+           saved ? "saved (~/.config/tailremote/settings.json)" : "session-only");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         const char *wl = getenv("WAYLAND_DISPLAY");
@@ -702,6 +801,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "status") == 0) {
         return cmd_status(argc - 2, argv + 2);
+    }
+    if (strcmp(argv[1], "authorize") == 0) {
+        return cmd_authorize(argc - 2, argv + 2);
     }
     if (strcmp(argv[1], "panel") == 0) {
         return cmd_panel(argc - 2, argv + 2);

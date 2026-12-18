@@ -224,9 +224,15 @@ static bool detect_hyprland(void) {
 }
 
 static void action_ai_fix(tr_wl_panel_t *p) {
+    bool is_hypr = detect_hyprland();
+    bool is_debian = access("/etc/debian_version", F_OK) == 0;
     const char *platform_label = p->theme.detected ? "Linux/Omarchy"
-                               : detect_hyprland() ? "Linux/Hyprland"
+                               : is_hypr           ? "Linux/Hyprland"
+                               : is_debian         ? "Linux/Ubuntu (Wayland)"
                                                    : "Linux/Wayland";
+    const char *capture_label = is_hypr
+                                    ? "Hyprland screen capture"
+                                    : "XDG Desktop Portal / PipeWire screen capture & libei input";
     const char *ts_status = p->state.network_error[0] ? p->state.network_error
                           : p->state.url[0]           ? p->state.url
                                                       : "not connected";
@@ -234,21 +240,27 @@ static void action_ai_fix(tr_wl_panel_t *p) {
     snprintf(prompt, sizeof(prompt),
              "Help me troubleshoot TailRemote on %s (host: %s). "
              "Status: Tailscale=%s; tailremote host=%s%s%s. "
-             "Please help get Tailscale (tailscale up / serve), hardware video encoding "
-             "(NVENC / VA-API), and Hyprland screen capture working cleanly.",
+             "Please help get Tailscale (tailscale up / serve), video encoding "
+             "(NVENC / VA-API / libx264), and %s working cleanly.",
              platform_label,
              p->state.hostname[0] ? p->state.hostname : "linux-host",
              ts_status,
              p->state.host_running ? "reachable" : "not reachable",
              p->state.direct_error[0] ? "; directError=" : "",
-             p->state.direct_error[0] ? p->state.direct_error : "");
+             p->state.direct_error[0] ? p->state.direct_error : "",
+             capture_label);
 
     char cli[32] = { 0 };
     pid_t copy_pid = -1;
     pid_t helper_pid = -1;
+    bool native_copied = tr_panel_set_wayland_clipboard(p, prompt);
     (void)tr_omarchy_launch_ai_fix_async(prompt, cli, sizeof(cli), &copy_pid, &helper_pid);
     if (copy_pid <= 0 && helper_pid <= 0) {
-        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2400);
+        if (native_copied) {
+            tr_panel_show_toast(p, "Copied prompt for AI", 2400);
+        } else {
+            tr_panel_show_toast(p, "Clipboard copy failed", 2400);
+        }
         return;
     }
 
@@ -274,11 +286,15 @@ void tr_panel_action_copy_url(tr_wl_panel_t *p) {
         tr_panel_show_toast(p, "No Share URL available", 1800);
         return;
     }
+    bool native_ok = tr_panel_set_wayland_clipboard(p, p->state.url);
     pid_t pid = tr_omarchy_copy_text_spawn(p->state.url);
     if (pid > 0) {
         panel_track_clip_copy(p, pid, TR_CLIP_OP_SHARE_URL, 0, NULL);
+    } else if (native_ok) {
+        p->state.copied_until_ms = tr_panel_monotonic_ms() + 1600;
+        p->dirty = true;
     } else {
-        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2200);
+        tr_panel_show_toast(p, "Clipboard copy failed", 2200);
     }
 }
 
@@ -287,11 +303,15 @@ void tr_panel_action_copy_direct_url(tr_wl_panel_t *p) {
         tr_panel_show_toast(p, "No Direct Network URL available", 1800);
         return;
     }
+    bool native_ok = tr_panel_set_wayland_clipboard(p, p->state.direct_url);
     pid_t pid = tr_omarchy_copy_text_spawn(p->state.direct_url);
     if (pid > 0) {
         panel_track_clip_copy(p, pid, TR_CLIP_OP_DIRECT_URL, 0, NULL);
+    } else if (native_ok) {
+        p->state.direct_copied_until_ms = tr_panel_monotonic_ms() + 1600;
+        p->dirty = true;
     } else {
-        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2200);
+        tr_panel_show_toast(p, "Clipboard copy failed", 2200);
     }
 }
 
@@ -503,11 +523,15 @@ static void action_peer_copy_url(tr_wl_panel_t *p, int idx) {
     if (idx < 0 || (size_t)idx >= p->state.peer_count) return;
     tr_panel_peer_t *peer = &p->state.peers[idx];
     if (!peer->url[0]) return;
+    bool native_ok = tr_panel_set_wayland_clipboard(p, peer->url);
     pid_t pid = tr_omarchy_copy_text_spawn(peer->url);
     if (pid > 0) {
         panel_track_clip_copy(p, pid, TR_CLIP_OP_PEER_URL, 0, peer->id);
+    } else if (native_ok) {
+        peer->copied_until_ms = tr_panel_monotonic_ms() + 1600;
+        p->dirty = true;
     } else {
-        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2200);
+        tr_panel_show_toast(p, "Clipboard copy failed", 2200);
     }
 }
 

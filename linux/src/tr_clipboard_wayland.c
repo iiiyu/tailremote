@@ -1,5 +1,6 @@
 #include "tr_input.h"
 #include "tr_proc.h"
+#include "portal/tr_portal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -125,6 +126,13 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     *data_out = NULL;
     *len_out = 0;
 
+    if (tr_portal_clipboard_read(mime_out, mime_cap, data_out, len_out) == 0) {
+        return 0;
+    }
+    if (!tr_proc_find_in_path("wl-paste")) {
+        return -1;
+    }
+
     /* Probe advertised MIME types first */
     const char *list_argv[] = { "wl-paste", "--list-types", NULL };
     uint8_t *types_buf = NULL;
@@ -194,6 +202,13 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
         return -1;
     }
     if (len > TR_CLIP_MAX_BYTES) {
+        return -1;
+    }
+
+    if (tr_portal_clipboard_write(mime, data, len) == 0) {
+        return 0;
+    }
+    if (!tr_proc_find_in_path("wl-copy")) {
         return -1;
     }
 

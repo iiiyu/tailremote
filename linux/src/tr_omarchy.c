@@ -321,7 +321,8 @@ static const char *const k_ai_clis[] = {
     "claude", "codex", "opencode", "gemini", "copilot", NULL
 };
 static const char *const k_terminals[] = {
-    "xdg-terminal-exec", "ghostty", "alacritty", "kitty", "foot", NULL
+    "xdg-terminal-exec", "ptyxis", "kgx", "gnome-terminal",
+    "ghostty", "alacritty", "kitty", "foot", NULL
 };
 
 static const char *find_first_in_path(const char *const *names) {
@@ -426,7 +427,8 @@ static bool build_ai_terminal_argv(const char *prompt, const char *argv[8],
     argv[argc++] = term;
     if (strcmp(term, "ghostty") == 0 || strcmp(term, "alacritty") == 0) {
         argv[argc++] = "-e";
-    } else if (strcmp(term, "kitty") == 0) {
+    } else if (strcmp(term, "kitty") == 0 || strcmp(term, "ptyxis") == 0 ||
+               strcmp(term, "kgx") == 0 || strcmp(term, "gnome-terminal") == 0) {
         argv[argc++] = "--";
     }
     argv[argc++] = cli;

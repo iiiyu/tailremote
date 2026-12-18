@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct {
     int parts[4];
@@ -222,9 +223,31 @@ bool tr_update_parse_manifest(const char *json, size_t json_len,
     }
 
     const tr_jv_t *platforms = tr_jv_get(root, "platforms");
-    const tr_jv_t *linux_plat = tr_jv_is_obj(platforms)
-                                    ? tr_jv_get(platforms, "linux-arch-x86_64")
-                                    : NULL;
+    const tr_jv_t *linux_plat = NULL;
+    if (tr_jv_is_obj(platforms)) {
+        if (access("/etc/debian_version", F_OK) == 0 &&
+            access("/etc/arch-release", F_OK) != 0) {
+#if defined(__aarch64__)
+            static const char *const k_deb_keys[] = {
+                "linux-deb-arm64", "linux-deb-aarch64", "linux-ubuntu-aarch64", NULL
+            };
+#else
+            static const char *const k_deb_keys[] = {
+                "linux-deb-amd64", "linux-deb-x86_64", "linux-ubuntu-x86_64", NULL
+            };
+#endif
+            for (size_t i = 0; k_deb_keys[i]; ++i) {
+                const tr_jv_t *cand = tr_jv_get(platforms, k_deb_keys[i]);
+                if (tr_jv_is_obj(cand)) {
+                    linux_plat = cand;
+                    break;
+                }
+            }
+        }
+        if (!tr_jv_is_obj(linux_plat)) {
+            linux_plat = tr_jv_get(platforms, "linux-arch-x86_64");
+        }
+    }
 
     const char *raw_ver = NULL;
     if (tr_jv_is_obj(linux_plat)) {
@@ -277,6 +300,13 @@ bool tr_update_parse_manifest(const char *json, size_t json_len,
     return true;
 }
 
+static bool url_is_deb_package(const char *url) {
+    if (!url || !url[0]) return false;
+    const char *q = strchr(url, '?');
+    size_t path_len = q ? (size_t)(q - url) : strlen(url);
+    return path_len > 4 && strncmp(url + path_len - 4, ".deb", 4) == 0;
+}
+
 bool tr_update_format_command(const char *latest_version, const char *pkg_url,
                               char *out, size_t cap) {
     if (!out || cap == 0) return false;
@@ -291,6 +321,16 @@ bool tr_update_format_command(const char *latest_version, const char *pkg_url,
     char url_buf[320];
     if (pkg_url && is_trusted_pkg_url(pkg_url)) {
         snprintf(url_buf, sizeof(url_buf), "%s", pkg_url);
+        if (url_is_deb_package(url_buf)) {
+            int dn = snprintf(
+                out, cap,
+                "curl -fsSL '%s' -o /tmp/tailremote-update.deb && "
+                "sudo apt install -y /tmp/tailremote-update.deb && "
+                "rm -f /tmp/tailremote-update.deb && "
+                "systemctl --user restart tailremote-host.service",
+                url_buf);
+            return dn > 0 && (size_t)dn < cap;
+        }
     } else {
         snprintf(url_buf, sizeof(url_buf),
                  "https://github.com/LewisOrton/tailremote/releases/download/v%s/tailremote-%s-1-x86_64.pkg.tar.zst",
@@ -318,10 +358,12 @@ bool tr_update_build_terminal_argv(const char *term, const char *cmd, const char
     if (strcmp(term, "xdg-terminal-exec") == 0 || strcmp(term, "foot") == 0) {
         argv_out[argc++] = term;
     } else if (strcmp(term, "ghostty") == 0 || strcmp(term, "alacritty") == 0 ||
-               strcmp(term, "konsole") == 0 || strcmp(term, "xterm") == 0) {
+               strcmp(term, "konsole") == 0 || strcmp(term, "xterm") == 0 ||
+               strcmp(term, "x-terminal-emulator") == 0) {
         argv_out[argc++] = term;
         argv_out[argc++] = "-e";
-    } else if (strcmp(term, "kitty") == 0 || strcmp(term, "gnome-terminal") == 0) {
+    } else if (strcmp(term, "kitty") == 0 || strcmp(term, "gnome-terminal") == 0 ||
+               strcmp(term, "ptyxis") == 0 || strcmp(term, "kgx") == 0) {
         argv_out[argc++] = term;
         argv_out[argc++] = "--";
     } else if (strcmp(term, "wezterm") == 0) {
@@ -355,6 +397,8 @@ bool tr_update_launch_terminal(const char *latest_version, const char *pkg_url) 
     static const char *const k_terms[] = {
         "omarchy-launch-floating-terminal-with-presentation",
         "xdg-terminal-exec",
+        "ptyxis",
+        "kgx",
         "ghostty",
         "alacritty",
         "kitty",
@@ -363,6 +407,7 @@ bool tr_update_launch_terminal(const char *latest_version, const char *pkg_url) 
         "gnome-terminal",
         "konsole",
         "xfce4-terminal",
+        "x-terminal-emulator",
         "xterm",
         NULL
     };

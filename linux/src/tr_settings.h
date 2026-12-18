@@ -33,6 +33,12 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg);
 bool tr_settings_load_share_tab_is_direct(void);
 bool tr_settings_save_share_tab_is_direct(bool is_direct);
 
+bool tr_settings_load_portal_token(char *out, size_t cap);
+bool tr_settings_save_portal_token(const char *token);
+
+bool tr_settings_load_portal_virtual_token(char *out, size_t cap);
+bool tr_settings_save_portal_virtual_token(const char *token);
+
 #ifdef __cplusplus
 }
 #endif

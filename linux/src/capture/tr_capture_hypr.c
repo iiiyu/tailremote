@@ -121,6 +121,12 @@ static void stop_encode_worker(tr_capture_t *cap) {
 static void *capture_thread_main(void *arg) {
     tr_capture_t *cap = (tr_capture_t *)arg;
 
+    if (cap->use_portal) {
+        tr_capture_run_pipewire(cap);
+        atomic_store(&cap->active, false);
+        return NULL;
+    }
+
     if (!tr_capture_open_wayland(cap)) {
         atomic_store(&cap->active, false);
         tr_capture_release_cursor_hide(cap);
@@ -392,6 +398,7 @@ tr_capture_t *tr_capture_create(const char *display_id, int target_fps,
         cap->dmabufs[i].fd = -1;
     }
     cap->drm_fd        = -1;
+    cap->portal_pw_fd  = -1;
     cap->mb_idx        = -1;
     cap->worker_idx    = -1;
     pthread_mutex_init(&cap->mb_mu, NULL);
@@ -425,11 +432,29 @@ int tr_capture_start(tr_capture_t *cap) {
     if (!cap || cap->started) {
         return -1;
     }
+    if (!tr_portal_is_hyprland() && tr_portal_is_available()) {
+        cap->portal_pw_fd = tr_portal_acquire_stream(cap->display_id, &cap->portal_stream);
+        if (cap->portal_pw_fd < 0) {
+            fprintf(stderr, "[capture] XDG Desktop Portal ScreenCast session failed\n");
+            return -1;
+        }
+        cap->use_portal = true;
+    } else {
+        cap->use_portal = false;
+    }
     tr_capture_wake_dpms();
     atomic_store(&cap->stop_req, false);
     atomic_store(&cap->active, true);
     if (pthread_create(&cap->thread, NULL, capture_thread_main, cap) != 0) {
         atomic_store(&cap->active, false);
+        if (cap->use_portal) {
+            if (cap->portal_pw_fd >= 0) {
+                close(cap->portal_pw_fd);
+                cap->portal_pw_fd = -1;
+            }
+            tr_portal_release_session();
+            cap->use_portal = false;
+        }
         return -1;
     }
     cap->started = true;
@@ -446,6 +471,14 @@ void tr_capture_stop(tr_capture_t *cap) {
     wake_capture_thread(cap);
     pthread_join(cap->thread, NULL);
     cap->started = false;
+    if (cap->use_portal) {
+        if (cap->portal_pw_fd >= 0) {
+            close(cap->portal_pw_fd);
+            cap->portal_pw_fd = -1;
+        }
+        tr_portal_release_session();
+        cap->use_portal = false;
+    }
     tr_capture_release_cursor_hide(cap);
 }
 

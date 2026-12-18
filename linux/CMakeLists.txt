@@ -17,6 +17,9 @@ pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(GIO_UNIX QUIET IMPORTED_TARGET gio-2.0 gio-unix-2.0)
+pkg_check_modules(LIBEI QUIET IMPORTED_TARGET libei-1.0)
+find_path(X264_INCLUDE_DIR x264.h)
 
 set(TR_WL_GENERATED_HDRS "")
 set(TR_WL_GENERATED_SRCS "")
@@ -112,6 +115,11 @@ set(TR_LINUX_SOURCES
   src/capture/tr_capture_hypr.c
   src/capture/tr_capture_displays.c
   src/capture/tr_capture_wayland.c
+  src/capture/tr_capture_pipewire.c
+  src/portal/tr_portal_displays.c
+  src/portal/tr_portal_session.c
+  src/portal/tr_portal_input.c
+  src/portal/tr_portal_clipboard.c
   src/encoder/tr_encoder_nvenc.c
   src/encoder/tr_encoder_nvenc_probe.c
   src/encoder/tr_encoder_vaapi.c
@@ -120,6 +128,7 @@ set(TR_LINUX_SOURCES
   src/encoder/tr_vaapi_bitstream.c
   src/encoder/tr_vaapi_buffers.c
   src/encoder/tr_encoder.c
+  $<$<BOOL:${X264_INCLUDE_DIR}>:src/encoder/tr_encoder_x264.c>
   src/tr_input_wayland.c
   src/tr_input_keyboard.c
   src/input/tr_input_xkb.c
@@ -156,7 +165,7 @@ target_include_directories(tailremote PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}"
 )
 if(NOT DEFINED TAILREMOTE_VERSION)
-  set(TAILREMOTE_VERSION "2.0.0")
+  set(TAILREMOTE_VERSION "2.2.0")
 endif()
 target_compile_definitions(tailremote PRIVATE
   TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
@@ -187,6 +196,18 @@ target_link_libraries(tailremote PRIVATE
 if(PIPEWIRE_FOUND)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
   target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)
+endif()
+if(GIO_UNIX_FOUND)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PORTAL=1)
+  target_link_libraries(tailremote PRIVATE PkgConfig::GIO_UNIX)
+endif()
+if(LIBEI_FOUND)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_LIBEI=1)
+  target_link_libraries(tailremote PRIVATE PkgConfig::LIBEI)
+endif()
+if(X264_INCLUDE_DIR)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_X264=1)
+  target_include_directories(tailremote PRIVATE "${X264_INCLUDE_DIR}")
 endif()
 
 include(CTest)
@@ -319,6 +340,57 @@ if(BUILD_TESTING)
     pthread
   )
   add_test(NAME test_tailhttp_guards COMMAND test_tailhttp_guards)
+
+  add_executable(test_portal_displays
+    tests/test_portal_displays.c
+    src/capture/tr_capture_displays.c
+    src/portal/tr_portal_displays.c
+    src/portal/tr_portal_session.c
+    src/portal/tr_portal_input.c
+    src/portal/tr_portal_clipboard.c
+    src/tr_omarchy.c
+    src/tr_settings.c
+    src/tr_json.c
+    src/tr_proc.c
+  )
+  target_include_directories(test_portal_displays PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  target_compile_definitions(test_portal_displays PRIVATE _GNU_SOURCE)
+  target_compile_options(test_portal_displays PRIVATE
+    -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
+  )
+  target_link_libraries(test_portal_displays PRIVATE
+    PkgConfig::WAYLAND_CLIENT
+    pthread
+    m
+  )
+  if(GIO_UNIX_FOUND)
+    target_compile_definitions(test_portal_displays PRIVATE TAILREMOTE_HAS_PORTAL=1)
+    target_link_libraries(test_portal_displays PRIVATE PkgConfig::GIO_UNIX)
+  endif()
+  if(LIBEI_FOUND)
+    target_compile_definitions(test_portal_displays PRIVATE TAILREMOTE_HAS_LIBEI=1)
+    target_link_libraries(test_portal_displays PRIVATE PkgConfig::LIBEI)
+  endif()
+  add_test(NAME test_portal_displays COMMAND test_portal_displays)
+
+  if(X264_INCLUDE_DIR)
+    add_executable(test_encoder_x264
+      tests/test_encoder_x264.c
+      src/encoder/tr_encoder_x264.c
+    )
+    target_include_directories(test_encoder_x264 PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${X264_INCLUDE_DIR}"
+    )
+    target_compile_definitions(test_encoder_x264 PRIVATE _GNU_SOURCE TAILREMOTE_HAS_X264=1)
+    target_compile_options(test_encoder_x264 PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(test_encoder_x264 PRIVATE dl pthread)
+    add_test(NAME test_encoder_x264 COMMAND test_encoder_x264)
+  endif()
 
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)

@@ -171,6 +171,14 @@ static void test_command_formatting(void) {
     CHECK(strstr(cmd, "evil.example.com") == NULL);
     CHECK(strstr(cmd, "'https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
 
+    /* Trusted GitHub .deb URL formats Debian/Ubuntu apt install command */
+    CHECK(tr_update_format_command(
+        "2.2.0",
+        "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote_2.2.0_amd64.deb",
+        cmd, sizeof(cmd)));
+    CHECK(strstr(cmd, "sudo apt install -y /tmp/tailremote-update.deb") != NULL);
+    CHECK(strstr(cmd, "systemctl --user restart tailremote-host.service") != NULL);
+
     /* Invalid version fails */
     CHECK(!tr_update_format_command("2.2.0;id", NULL, cmd, sizeof(cmd)));
     CHECK(!tr_update_format_command("", NULL, cmd, sizeof(cmd)));

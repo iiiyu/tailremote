@@ -308,13 +308,16 @@ bool tr_vaapi_open_display(const vaapi_libs_t *l, tr_codec_t codec, uint8_t h264
             l->vaSetInfoCallback(dpy, va_silent_info_cb, NULL);
         }
         if (l->vaSetErrorCallback) {
-            l->vaSetErrorCallback(dpy, va_error_log_cb, NULL);
+            l->vaSetErrorCallback(dpy, va_silent_info_cb, NULL);
         }
 
         int major = 0, minor = 0;
         if (l->vaInitialize(dpy, &major, &minor) != VA_STATUS_SUCCESS) {
             close(fd);
             continue;
+        }
+        if (l->vaSetErrorCallback) {
+            l->vaSetErrorCallback(dpy, va_error_log_cb, NULL);
         }
 
         const char *vendor = l->vaQueryVendorString ? l->vaQueryVendorString(dpy) : NULL;

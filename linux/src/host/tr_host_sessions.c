@@ -143,8 +143,9 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         tr_jb_t jb;
         tr_jb_init(&jb, 512);
         tr_jb_obj_begin(&jb);
-        tr_jb_kv_str(&jb, "encoderImplementation", s->backend[0] ? s->backend : "vaapi");
-        tr_jb_kv_bool(&jb, "powerEfficientEncoder", true);
+        const char *enc_impl = s->backend[0] ? s->backend : "vaapi";
+        tr_jb_kv_str(&jb, "encoderImplementation", enc_impl);
+        tr_jb_kv_bool(&jb, "powerEfficientEncoder", strncmp(enc_impl, "x264", 4) != 0);
         tr_jb_kv_uint(&jb, "framesEncoded", atomic_load(&s->frames_encoded));
         tr_jb_kv_uint(&jb, "frameWidth", s->frame_width);
         tr_jb_kv_uint(&jb, "frameHeight", s->frame_height);
@@ -377,6 +378,49 @@ static void send_virtual_display_response(tailhttp_conn_t *conn, const char *out
     free(json);
 }
 
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void url_decode_segment(const char *src, size_t src_len, char *dst, size_t dst_cap) {
+    if (!dst || dst_cap == 0) return;
+    size_t w = 0;
+    for (size_t i = 0; i < src_len && w + 1 < dst_cap; ++i) {
+        if (src[i] == '%' && i + 2 < src_len) {
+            int hi = hex_nibble(src[i + 1]);
+            int lo = hex_nibble(src[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                dst[w++] = (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        }
+        dst[w++] = src[i];
+    }
+    dst[w] = '\0';
+}
+
+static bool send_existing_display_response(tailhttp_conn_t *conn, const char *disp_id) {
+    tr_display_t displays[TR_MAX_DISPLAYS];
+    int n = tr_capture_list_displays(displays, TR_MAX_DISPLAYS);
+    for (int i = 0; i < n; ++i) {
+        if (strcmp(displays[i].id, disp_id) == 0 || strcmp(displays[i].name, disp_id) == 0) {
+            tr_jb_t jb;
+            tr_jb_init(&jb, 512);
+            tr_host_write_display_json(&jb, &displays[i]);
+            size_t jlen = 0;
+            char *json = tr_jb_take(&jb, &jlen);
+            tailhttp_send_json(conn, 200, json, jlen, NULL);
+            free(json);
+            return true;
+        }
+    }
+    return false;
+}
+
 void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/displays") == 0) {
         tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
@@ -448,58 +492,153 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
     if (strncmp(req->path, "/api/displays/", 14) == 0) {
         const char *rest = req->path + 14;
         const char *slash = strchr(rest, '/');
-        if (slash && strcmp(slash, "/modes") == 0 && strcmp(req->method, "GET") == 0) {
-            tailhttp_send_json(conn, 200, "[]", 2, NULL);
+        if (!slash) {
+            tailhttp_send_error(conn, 404, "Not found", NULL, false);
             return;
         }
-        if (slash && strcmp(slash, "/mode") == 0 && strcmp(req->method, "POST") == 0) {
-            char disp_id[64] = {0};
-            size_t id_len = (size_t)(slash - rest);
-            if (id_len >= sizeof(disp_id)) id_len = sizeof(disp_id) - 1;
-            memcpy(disp_id, rest, id_len);
-            disp_id[id_len] = '\0';
-            if (!is_virtual_display_id(host, disp_id)) {
-                tailhttp_send_error(conn, 422, "Display mode changes are only supported on virtual displays.", NULL, false);
+        char disp_id[64] = {0};
+        url_decode_segment(rest, (size_t)(slash - rest), disp_id, sizeof(disp_id));
+        if (!disp_id[0]) {
+            tailhttp_send_error(conn, 404, "Display not found.", NULL, false);
+            return;
+        }
+
+        if (strcmp(slash, "/modes") == 0 && strcmp(req->method, "GET") == 0) {
+            tr_jb_t jb;
+            tr_jb_init(&jb, 512);
+            tr_jb_arr_begin(&jb);
+            if (is_virtual_display_id(host, disp_id)) {
+                static const int k_presets[][2] = {
+                    {3840, 2160}, {2560, 1600}, {2560, 1440}, {1920, 1200},
+                    {1920, 1080}, {1680, 1050}, {1600,  900}, {1440,  900},
+                    {1366,  768}, {1280,  800}, {1280,  720},
+                };
+                for (size_t i = 0; i < sizeof(k_presets) / sizeof(k_presets[0]); ++i) {
+                    tr_jb_obj_begin(&jb);
+                    tr_jb_kv_int(&jb, "width", k_presets[i][0]);
+                    tr_jb_kv_int(&jb, "height", k_presets[i][1]);
+                    tr_jb_obj_end(&jb);
+                }
+            } else {
+                tr_display_mode_t modes[128];
+                int mn = tr_capture_list_display_modes(disp_id, modes, 128);
+                for (int i = 0; i < mn; ++i) {
+                    tr_jb_obj_begin(&jb);
+                    tr_jb_kv_int(&jb, "width", modes[i].logical_w);
+                    tr_jb_kv_int(&jb, "height", modes[i].logical_h);
+                    tr_jb_kv_int(&jb, "scale", modes[i].scale);
+                    tr_jb_obj_end(&jb);
+                }
+            }
+            tr_jb_arr_end(&jb);
+            size_t jlen = 0;
+            char *json = tr_jb_take(&jb, &jlen);
+            tailhttp_send_json(conn, 200, json, jlen, NULL);
+            free(json);
+            return;
+        }
+
+        if (strcmp(slash, "/mode") == 0 && strcmp(req->method, "POST") == 0) {
+            tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+            if (!tr_jv_is_obj(body)) {
+                tr_json_free(body);
+                tailhttp_send_error(conn, 400, "Invalid JSON body", NULL, false);
                 return;
             }
-
-            tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
-            int w = (int)tr_jv_i64(tr_jv_get(body, "width"), 1920);
-            int h = (int)tr_jv_i64(tr_jv_get(body, "height"), 1080);
+            bool restore = tr_jv_bool(tr_jv_get(body, "restore"), false);
+            int w = (int)tr_jv_i64(tr_jv_get(body, "width"), 0);
+            int h = (int)tr_jv_i64(tr_jv_get(body, "height"), 0);
             bool hidpi = tr_jv_bool(tr_jv_get(body, "hiDPI"), false);
             tr_json_free(body);
 
-            if (w < 640 || w > 7680 || h < 480 || h > 4320) {
-                tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
-                return;
-            }
-            int pw = 0, ph = 0;
-            float scale = 1.0f;
-            compute_virtual_pixels(w, h, hidpi, &pw, &ph, &scale);
+            if (is_virtual_display_id(host, disp_id)) {
+                if (restore) {
+                    const char *vtarget = (strcmp(disp_id, "virtual") == 0) ? "TAILREMOTE" : disp_id;
+                    if (!send_existing_display_response(conn, vtarget)) {
+                        send_virtual_display_response(conn, "TAILREMOTE", 1920, 1080, 1.0f);
+                    }
+                    return;
+                }
+                if (w < 640 || w > 7680 || h < 480 || h > 4320) {
+                    tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
+                    return;
+                }
+                int pw = 0, ph = 0;
+                float scale = 1.0f;
+                compute_virtual_pixels(w, h, hidpi, &pw, &ph, &scale);
 
-            char out_name[64] = {0};
-            pthread_mutex_lock(&host->vdisp_mu);
-            if (tr_capture_ensure_headless(pw, ph, 60, scale, out_name, sizeof(out_name)) != 0) {
+                char out_name[64] = {0};
+                pthread_mutex_lock(&host->vdisp_mu);
+                if (tr_capture_ensure_headless(pw, ph, 60, scale, out_name, sizeof(out_name)) != 0) {
+                    pthread_mutex_unlock(&host->vdisp_mu);
+                    tailhttp_send_error(conn, 422, "Could not apply display mode.", NULL, false);
+                    return;
+                }
+                pthread_mutex_lock(&host->mu);
+                snprintf(host->headless_name, sizeof(host->headless_name), "%s", out_name);
+                host->dynamic_headless = true;
+                host->vdisp_lease_until_ms = tr_host_now_ms() + TR_VDISP_CREATE_LEASE_MS;
+                for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+                    tr_session_t *s = host->sessions[i];
+                    if (s && (strcmp(s->display_id, out_name) == 0 ||
+                              strcmp(s->display_id, disp_id) == 0)) {
+                        if (s->input) tr_input_set_output(s->input, s->display_id);
+                        atomic_store(&s->force_idr, true);
+                    }
+                }
+                bool need_wake = tr_host_update_idle_state_locked(host);
+                pthread_mutex_unlock(&host->mu);
                 pthread_mutex_unlock(&host->vdisp_mu);
-                tailhttp_send_error(conn, 422, "Could not apply display mode.", NULL, false);
+                if (need_wake) tr_host_wake_reaper(host);
+
+                send_virtual_display_response(conn, out_name, pw, ph, scale);
                 return;
             }
-            pthread_mutex_lock(&host->mu);
-            snprintf(host->headless_name, sizeof(host->headless_name), "%s", out_name);
-            host->dynamic_headless = true;
-            host->vdisp_lease_until_ms = tr_host_now_ms() + TR_VDISP_CREATE_LEASE_MS;
-            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
-                tr_session_t *s = host->sessions[i];
-                if (s && s->input && strcmp(s->display_id, out_name) == 0) {
-                    tr_input_set_output(s->input, s->display_id);
+
+            /* Physical or VM display mode switch / restore */
+            tr_display_t check_list[TR_MAX_DISPLAYS];
+            int check_n = tr_capture_list_displays(check_list, TR_MAX_DISPLAYS);
+            bool found_phys = false;
+            for (int i = 0; i < check_n; ++i) {
+                if (!check_list[i].headless && strcmp(check_list[i].id, disp_id) == 0) {
+                    found_phys = true;
+                    break;
                 }
             }
-            bool need_wake = tr_host_update_idle_state_locked(host);
-            pthread_mutex_unlock(&host->mu);
-            pthread_mutex_unlock(&host->vdisp_mu);
-            if (need_wake) tr_host_wake_reaper(host);
+            if (!found_phys) {
+                tailhttp_send_error(conn, 404, "Display not found.", NULL, false);
+                return;
+            }
 
-            send_virtual_display_response(conn, out_name, pw, ph, scale);
+            if (restore) {
+                if (tr_capture_restore_display_mode(disp_id) != 0) {
+                    tailhttp_send_error(conn, 422, "Could not restore display mode.", NULL, false);
+                    return;
+                }
+            } else {
+                if (w < 640 || w > 7680 || h < 480 || h > 4320) {
+                    tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
+                    return;
+                }
+                if (tr_capture_set_display_mode(disp_id, w, h, hidpi) != 0) {
+                    tailhttp_send_error(conn, 422, "This monitor does not support that resolution or scale.", NULL, false);
+                    return;
+                }
+            }
+
+            pthread_mutex_lock(&host->mu);
+            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+                tr_session_t *s = host->sessions[i];
+                if (s && (!s->display_id[0] || strcmp(s->display_id, disp_id) == 0)) {
+                    if (s->input) tr_input_set_output(s->input, s->display_id);
+                    atomic_store(&s->force_idr, true);
+                }
+            }
+            pthread_mutex_unlock(&host->mu);
+
+            if (!send_existing_display_response(conn, disp_id)) {
+                tailhttp_send_error(conn, 404, "Display disconnected.", NULL, false);
+            }
             return;
         }
     }

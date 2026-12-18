@@ -19,7 +19,14 @@ typedef struct {
     float scale;
     bool primary;
     bool headless;
+    bool can_restore;
 } tr_display_t;
+
+typedef struct {
+    int32_t logical_w;
+    int32_t logical_h;
+    int32_t scale; /* 1 or 2 */
+} tr_display_mode_t;
 
 typedef struct {
     uint32_t width;
@@ -48,8 +55,15 @@ int tr_capture_list_displays(tr_display_t *out, int max_out);
 int tr_capture_ensure_headless(int width, int height, int fps, float scale,
                                char *out_name, size_t out_cap);
 
-/* Remove a previously created headless Hyprland output. Returns 0 on success. */
+/* Remove a previously created headless output. Returns 0 on success. */
 int tr_capture_remove_headless(const char *name);
+
+/* Enumerate compatible (logical_w, logical_h, scale) modes for a display. Returns count >= 0. */
+int tr_capture_list_display_modes(const char *display_id, tr_display_mode_t *out, int max_out);
+
+/* Apply or restore a display mode on a physical / VM monitor. Returns 0 on success. */
+int tr_capture_set_display_mode(const char *display_id, int logical_w, int logical_h, bool hidpi);
+int tr_capture_restore_display_mode(const char *display_id);
 
 /* Create a Wayland capture session targeting display_id (NULL/"" = primary or first output). */
 tr_capture_t *tr_capture_create(const char *display_id, int target_fps,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tr_capture.h"
+#include "portal/tr_portal.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -141,6 +142,11 @@ struct tr_capture {
     uint32_t frame_flags;
     bool     frame_done;
     bool     frame_failed;
+
+    /* Portal + PipeWire ScreenCast backend (GNOME / Ubuntu / non-wlroots Wayland) */
+    bool               use_portal;
+    int                portal_pw_fd;
+    tr_portal_stream_t portal_stream;
 };
 
 static inline bool is_headless_display_id(const char *display_id) {
@@ -155,3 +161,4 @@ bool tr_capture_open_wayland(tr_capture_t *cap);
 void tr_capture_close_wayland(tr_capture_t *cap);
 void tr_capture_start_frame(tr_capture_t *cap);
 void tr_capture_release_dmabufs(tr_capture_t *cap);
+void tr_capture_run_pipewire(tr_capture_t *cap);

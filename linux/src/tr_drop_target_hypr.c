@@ -1,5 +1,6 @@
 #include "tr_drop_target_internal.h"
 #include "tr_proc.h"
+#include "portal/tr_portal.h"
 
 enum {
     TR_HYPR_TIMEOUT_MS = 1000,
@@ -186,6 +187,10 @@ int tr_drop_target_probe(double norm_x, double norm_y, const char *display_id,
     memset(out, 0, sizeof(*out));
     out->kind = TR_DROP_KIND_DEFAULT;
 
+    if (!tr_portal_is_hyprland()) {
+        return -1;
+    }
+
     if (!isfinite(norm_x)) norm_x = 0.0;
     if (!isfinite(norm_y)) norm_y = 0.0;
     if (norm_x < 0.0) norm_x = 0.0;
@@ -278,7 +283,8 @@ int tr_drop_target_resolve_tracked_window(const char *window_id,
                                           char *out_display, size_t out_display_cap) {
     if (!window_id || !window_id[0] || !out_nx || !out_ny ||
         orig_w <= 0 || orig_h <= 0 ||
-        rel_x < 0 || rel_x >= orig_w || rel_y < 0 || rel_y >= orig_h) {
+        rel_x < 0 || rel_x >= orig_w || rel_y < 0 || rel_y >= orig_h ||
+        !tr_portal_is_hyprland()) {
         return -1;
     }
 

@@ -1,7 +1,10 @@
 #include "tr_panel_internal.h"
 #include "xdg-shell-client-protocol.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -221,6 +224,7 @@ static void on_pointer_button(void *data, struct wl_pointer *pointer, uint32_t s
                               uint32_t time, uint32_t button, uint32_t state) {
     (void)pointer; (void)time;
     tr_wl_panel_t *p = (tr_wl_panel_t *)data;
+    p->last_input_serial = serial;
     if (button != BTN_LEFT) return;
 
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
@@ -324,8 +328,9 @@ static int keycode_to_digit(uint32_t key) {
 
 static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
                             uint32_t time, uint32_t key, uint32_t state) {
-    (void)kbd; (void)serial; (void)time;
+    (void)kbd; (void)time;
     tr_wl_panel_t *p = (tr_wl_panel_t *)data;
+    p->last_input_serial = serial;
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
 
     if (p->state.port_editing) {
@@ -439,6 +444,10 @@ static void on_registry_global(void *data, struct wl_registry *reg, uint32_t nam
         uint32_t v = (version < 5) ? version : 5;
         p->seat = (struct wl_seat *)wl_registry_bind(reg, name, &wl_seat_interface, v);
         wl_seat_add_listener(p->seat, &g_seat_listener, p);
+    } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0 && !p->data_dev_mgr) {
+        uint32_t v = (version < 3) ? version : 3;
+        p->data_dev_mgr = (struct wl_data_device_manager *)
+            wl_registry_bind(reg, name, &wl_data_device_manager_interface, v);
     } else if (strcmp(iface, wl_output_interface.name) == 0 && p->output_count < 8) {
         uint32_t v = (version < 2) ? version : 2;
         struct wl_output *out = (struct wl_output *)wl_registry_bind(reg, name, &wl_output_interface, v);
@@ -458,6 +467,101 @@ const struct wl_registry_listener tr_panel_registry_listener = {
     .global = on_registry_global,
     .global_remove = on_registry_remove,
 };
+
+static void on_clip_source_target(void *data, struct wl_data_source *src, const char *mime) {
+    (void)data; (void)src; (void)mime;
+}
+
+static void on_clip_source_send(void *data, struct wl_data_source *src,
+                                const char *mime, int32_t fd) {
+    (void)src; (void)mime;
+    tr_wl_panel_t *p = (tr_wl_panel_t *)data;
+    if (fd < 0) return;
+    if (p && p->clip_text && p->clip_text_len > 0) {
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        size_t off = 0;
+        while (off < p->clip_text_len) {
+            ssize_t w = write(fd, p->clip_text + off, p->clip_text_len - off);
+            if (w > 0) {
+                off += (size_t)w;
+            } else if (w < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+    }
+    close(fd);
+}
+
+static void on_clip_source_cancelled(void *data, struct wl_data_source *src) {
+    tr_wl_panel_t *p = (tr_wl_panel_t *)data;
+    if (p && p->clip_source == src) {
+        p->clip_source = NULL;
+    }
+    wl_data_source_destroy(src);
+}
+
+static void on_clip_source_dnd_drop(void *data, struct wl_data_source *src) {
+    (void)data; (void)src;
+}
+static void on_clip_source_dnd_finished(void *data, struct wl_data_source *src) {
+    (void)data; (void)src;
+}
+static void on_clip_source_action(void *data, struct wl_data_source *src, uint32_t action) {
+    (void)data; (void)src; (void)action;
+}
+
+static const struct wl_data_source_listener g_clip_source_listener = {
+    .target             = on_clip_source_target,
+    .send               = on_clip_source_send,
+    .cancelled          = on_clip_source_cancelled,
+    .dnd_drop_performed = on_clip_source_dnd_drop,
+    .dnd_finished       = on_clip_source_dnd_finished,
+    .action             = on_clip_source_action,
+};
+
+bool tr_panel_set_wayland_clipboard(tr_wl_panel_t *p, const char *text) {
+    if (!p || !text || !text[0] || !p->display || !p->data_dev_mgr || !p->seat) {
+        return false;
+    }
+    uint32_t serial = p->last_input_serial ? p->last_input_serial : p->pointer_enter_serial;
+    if (serial == 0) {
+        return false;
+    }
+
+    if (!p->data_dev) {
+        p->data_dev = wl_data_device_manager_get_data_device(p->data_dev_mgr, p->seat);
+        if (!p->data_dev) return false;
+    }
+
+    size_t len = strlen(text);
+    char *dup = (char *)malloc(len + 1U);
+    if (!dup) return false;
+    memcpy(dup, text, len + 1U);
+
+    if (p->clip_source) {
+        wl_data_source_destroy(p->clip_source);
+        p->clip_source = NULL;
+    }
+    free(p->clip_text);
+    p->clip_text = dup;
+    p->clip_text_len = len;
+
+    p->clip_source = wl_data_device_manager_create_data_source(p->data_dev_mgr);
+    if (!p->clip_source) {
+        return false;
+    }
+    wl_data_source_add_listener(p->clip_source, &g_clip_source_listener, p);
+    wl_data_source_offer(p->clip_source, "text/plain;charset=utf-8");
+    wl_data_source_offer(p->clip_source, "text/plain");
+    wl_data_source_offer(p->clip_source, "UTF8_STRING");
+    wl_data_source_offer(p->clip_source, "STRING");
+    wl_data_device_set_selection(p->data_dev, p->clip_source, serial);
+    wl_display_flush(p->display);
+    return true;
+}
 
 static uint64_t fuzz_next(uint64_t *s) {
     uint64_t x = *s ? *s : 0x9e3779b97f4a7c15ULL;

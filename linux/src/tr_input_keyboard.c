@@ -1,5 +1,6 @@
 #include "tr_input_keymap.h"
 #include "tr_input_wayland_internal.h"
+#include "portal/tr_portal.h"
 
 bool tr_input_key_bitset_get(const uint64_t bits[4], uint32_t keycode) {
     if (keycode >= 256) {
@@ -329,9 +330,14 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
         return;
     }
 
+    char portal_out[64] = {0};
+    bool used_wl = false;
     pthread_mutex_lock(&in->lock);
-    tr_input_sync_events_locked(in, false, true);
     if (in->vkbd && in->display) {
+        tr_input_sync_events_locked(in, false, true);
+    }
+    if (in->vkbd && in->display) {
+        used_wl = true;
         const uint32_t ts = tr_input_now_ms();
         const bool was_down = tr_input_key_bitset_get(in->pressed_keys, keycode);
         tr_input_key_bitset_set(in->pressed_keys, keycode, down);
@@ -384,7 +390,13 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
         }
 
         wl_display_flush(in->display);
+    } else if (in->target_output_name[0]) {
+        snprintf(portal_out, sizeof(portal_out), "%s", in->target_output_name);
     }
     pthread_mutex_unlock(&in->lock);
+
+    if (!used_wl) {
+        tr_portal_input_key(portal_out[0] ? portal_out : NULL, keycode, down, mods);
+    }
 }
 

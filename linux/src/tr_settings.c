@@ -201,11 +201,33 @@ static bool parse_share_tab_from_doc(const tr_jv_t *root) {
     return (tab && strcmp(tab, "direct") == 0);
 }
 
+static void parse_portal_token_from_doc(const tr_jv_t *root, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!root) return;
+    const char *tok = tr_jv_str(tr_jv_get(root, "portalRestoreToken"), NULL);
+    if (tok && tok[0]) {
+        snprintf(out, cap, "%s", tok);
+    }
+}
+
+static void parse_portal_virtual_token_from_doc(const tr_jv_t *root, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!root) return;
+    const char *tok = tr_jv_str(tr_jv_get(root, "portalVirtualRestoreToken"), NULL);
+    if (tok && tok[0]) {
+        snprintf(out, cap, "%s", tok);
+    }
+}
+
 static bool write_settings_state_locked(const char *path,
                                         const tr_direct_settings_t *dn,
-                                        bool share_tab_direct) {
+                                        bool share_tab_direct,
+                                        const char *portal_token,
+                                        const char *portal_virt_token) {
     tr_jb_t jb;
-    tr_jb_init(&jb, 256);
+    tr_jb_init(&jb, 512);
     tr_jb_obj_begin(&jb);
     tr_jb_kv_obj_begin(&jb, "directNetwork");
     tr_jb_kv_bool(&jb, "enabled", dn->enabled);
@@ -213,6 +235,12 @@ static bool write_settings_state_locked(const char *path,
     tr_jb_kv_str(&jb, "token", dn->token);
     tr_jb_obj_end(&jb);
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
+    if (portal_token && portal_token[0]) {
+        tr_jb_kv_str(&jb, "portalRestoreToken", portal_token);
+    }
+    if (portal_virt_token && portal_virt_token[0]) {
+        tr_jb_kv_str(&jb, "portalVirtualRestoreToken", portal_virt_token);
+    }
     tr_jb_obj_end(&jb);
 
     size_t len = 0;
@@ -238,8 +266,12 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     if (lock_fd < 0) return false;
     tr_jv_t *root = read_settings_doc();
     bool share_tab_direct = parse_share_tab_from_doc(root);
+    char portal_tok[256] = {0};
+    char portal_vtok[256] = {0};
+    parse_portal_token_from_doc(root, portal_tok, sizeof(portal_tok));
+    parse_portal_virtual_token_from_doc(root, portal_vtok, sizeof(portal_vtok));
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, cfg, share_tab_direct);
+    bool ok = write_settings_state_locked(path, cfg, share_tab_direct, portal_tok, portal_vtok);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -259,8 +291,66 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
     tr_jv_t *root = read_settings_doc();
     tr_direct_settings_t dn;
     parse_direct_from_doc(root, &dn);
+    char portal_tok[256] = {0};
+    char portal_vtok[256] = {0};
+    parse_portal_token_from_doc(root, portal_tok, sizeof(portal_tok));
+    parse_portal_virtual_token_from_doc(root, portal_vtok, sizeof(portal_vtok));
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, &dn, is_direct);
+    bool ok = write_settings_state_locked(path, &dn, is_direct, portal_tok, portal_vtok);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+bool tr_settings_load_portal_token(char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    tr_jv_t *root = read_settings_doc();
+    parse_portal_token_from_doc(root, out, cap);
+    tr_json_free(root);
+    return out[0] != '\0';
+}
+
+bool tr_settings_save_portal_token(const char *token) {
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_direct_settings_t dn;
+    parse_direct_from_doc(root, &dn);
+    bool share_tab_direct = parse_share_tab_from_doc(root);
+    char portal_vtok[256] = {0};
+    parse_portal_virtual_token_from_doc(root, portal_vtok, sizeof(portal_vtok));
+    tr_json_free(root);
+    bool ok = write_settings_state_locked(path, &dn, share_tab_direct,
+                                          token ? token : "", portal_vtok);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+bool tr_settings_load_portal_virtual_token(char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    tr_jv_t *root = read_settings_doc();
+    parse_portal_virtual_token_from_doc(root, out, cap);
+    tr_json_free(root);
+    return out[0] != '\0';
+}
+
+bool tr_settings_save_portal_virtual_token(const char *token) {
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_direct_settings_t dn;
+    parse_direct_from_doc(root, &dn);
+    bool share_tab_direct = parse_share_tab_from_doc(root);
+    char portal_tok[256] = {0};
+    parse_portal_token_from_doc(root, portal_tok, sizeof(portal_tok));
+    tr_json_free(root);
+    bool ok = write_settings_state_locked(path, &dn, share_tab_direct,
+                                          portal_tok, token ? token : "");
     tr_settings_lock_release(lock_fd);
     return ok;
 }

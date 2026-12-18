@@ -79,6 +79,12 @@ typedef struct {
     struct wl_seat *seat;
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
+    struct wl_data_device_manager *data_dev_mgr;
+    struct wl_data_device *data_dev;
+    struct wl_data_source *clip_source;
+    char *clip_text;
+    size_t clip_text_len;
+    uint32_t last_input_serial;
 
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
@@ -192,6 +198,7 @@ void tr_panel_poll_update_result(tr_wl_panel_t *p);
 void tr_panel_cleanup_update(tr_wl_panel_t *p);
 void tr_panel_action_copy_url(tr_wl_panel_t *p);
 void tr_panel_action_copy_direct_url(tr_wl_panel_t *p);
+bool tr_panel_set_wayland_clipboard(tr_wl_panel_t *p, const char *text);
 void tr_panel_relayout(tr_wl_panel_t *p);
 void tr_panel_action_commit_port_edit(tr_wl_panel_t *p);
 void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit);

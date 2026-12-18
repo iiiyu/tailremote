@@ -89,9 +89,35 @@ export function resolveOfferMaxSize(touchViewer, display = null, dataSaver = fal
     : null;
 }
 
+const VIRTUAL_RESOLUTION_PRESETS = [
+  [3840, 2160],
+  [2560, 1600],
+  [2560, 1440],
+  [1920, 1200],
+  [1920, 1080],
+  [1680, 1050],
+  [1600, 900],
+  [1440, 900],
+  [1366, 768],
+  [1280, 800],
+  [1280, 720],
+];
+
 export function displayModeControls(content, id, onChange, initialHost) {
   const box = document.getElementById('displayMode').content.firstElementChild.cloneNode(true);
   applyDomI18n(box);
+  const isLinux = initialHost?.platform === 'linux';
+  let resSelect = null;
+  if (isLinux) {
+    const resField = document.createElement('div');
+    resField.className = 'field';
+    const resLabel = document.createElement('span');
+    resLabel.textContent = t('mode.hostResolution');
+    resSelect = document.createElement('select');
+    resSelect.setAttribute('aria-label', t('mode.hostResolution'));
+    resField.append(resLabel, resSelect);
+    box.prepend(resField);
+  }
   content.append(box);
   const scaleButtons = Array.from(box.querySelectorAll('[data-scale]'));
   const note = box.querySelector('[data-scale-note]');
@@ -115,6 +141,42 @@ export function displayModeControls(content, id, onChange, initialHost) {
     display.isVirtual ||
     !Array.isArray(display.modes) ||
     display.modes.some(([mw, mh, ms]) => mw === w && mh === h && ms === (hiDPI ? 2 : 1));
+  const syncResolutionSelect = () => {
+    if (!resSelect || !display) return;
+    const curScale = Number(hostScale());
+    const pairs = [];
+    const seen = new Set();
+    const pushPair = (w, h) => {
+      if (!Number.isFinite(w) || !Number.isFinite(h) || w < 640 || h < 480) return;
+      const key = `${w}x${h}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      pairs.push([w, h]);
+    };
+    if (display.isVirtual) {
+      for (const [pw, ph] of VIRTUAL_RESOLUTION_PRESETS) {
+        if (pw * curScale <= 7680 && ph * curScale <= 4320) pushPair(pw, ph);
+      }
+      const { width: tw, height: th } = target(curScale === 2);
+      if (tw * curScale <= 7680 && th * curScale <= 4320) pushPair(tw, th);
+    } else if (Array.isArray(display.modes)) {
+      const atScale = display.modes.filter(([, , ms]) => ms === curScale);
+      const src = atScale.length ? atScale : display.modes.filter(([, , ms]) => ms === 1);
+      for (const [mw, mh] of src) pushPair(mw, mh);
+    }
+    pushPair(display.width, display.height);
+    pairs.sort((a, b) => b[0] * b[1] - a[0] * a[1] || b[0] - a[0]);
+    resSelect.replaceChildren(
+      ...pairs.map(([w, h]) => {
+        const opt = new Option(size(w, h), size(w, h));
+        opt.dataset.width = String(w);
+        opt.dataset.height = String(h);
+        return opt;
+      }),
+    );
+    resSelect.value = size(display.width, display.height);
+    resSelect.disabled = pairs.length <= 1 && !display.isVirtual;
+  };
   const syncScaleButtons = () => {
     const activeScale = display ? hostScale() : matchScale();
     const checkScale = Boolean(display && !display.isVirtual && Array.isArray(display.modes));
@@ -130,12 +192,13 @@ export function displayModeControls(content, id, onChange, initialHost) {
   function render() {
     const dpr = window.devicePixelRatio;
     const { width, height, hiDPI } = target();
-    note.hidden = dpr === 1 || dpr === 2;
+    note.hidden = isLinux || dpr === 1 || dpr === 2;
     syncScaleButtons();
     if (!display) return;
     const noPhysicalModes = !display.isVirtual && Array.isArray(display.modes) && display.modes.length === 0;
     box.hidden = noPhysicalModes;
     if (noPhysicalModes) return;
+    syncResolutionSelect();
     const matched =
       display.width === width &&
       display.height === height &&
@@ -144,7 +207,7 @@ export function displayModeControls(content, id, onChange, initialHost) {
     const canMatch = supportsMode(width, height, hiDPI);
     if (!display.isVirtual && !canMatch) {
       match.hidden = true;
-      virtual.hidden = true;
+      virtual.hidden = !(isLinux && initialHost?.virtualDisplays !== false && !hasVirtual) && !fallbackVirtual;
     } else {
       match.hidden = false;
       match.disabled = matched;
@@ -181,7 +244,7 @@ export function displayModeControls(content, id, onChange, initialHost) {
       report(error.message);
     }
   }
-  async function apply(action, nextScale) {
+  async function apply(action, nextScale, customWidth, customHeight) {
     if (!active() || busy) return;
     bumpDisplayModeVersion();
     busy = box.disabled = true;
@@ -199,9 +262,11 @@ export function displayModeControls(content, id, onChange, initialHost) {
       const body =
         action === 'restore'
           ? { restore: true }
-          : action === 'scale'
-            ? { width: display.width, height: display.height, hiDPI: nextScale === '2' }
-            : target();
+          : action === 'resolution'
+            ? { width: customWidth, height: customHeight, hiDPI: hostScale() === '2' }
+            : action === 'scale'
+              ? { width: display.width, height: display.height, hiDPI: nextScale === '2' }
+              : target();
       display = await api(path, 'POST', body);
       bumpDisplayModeVersion();
       if (active()) {
@@ -227,6 +292,16 @@ export function displayModeControls(content, id, onChange, initialHost) {
   match.onclick = () => apply('match');
   restore.onclick = () => apply('restore');
   virtual.onclick = () => apply('virtual');
+  if (resSelect) {
+    resSelect.onchange = () => {
+      const opt = resSelect.selectedOptions?.[0];
+      if (!opt || !display) return;
+      const nextW = Number(opt.dataset.width);
+      const nextH = Number(opt.dataset.height);
+      if (!nextW || !nextH || (nextW === display.width && nextH === display.height)) return;
+      apply('resolution', undefined, nextW, nextH);
+    };
+  }
   for (const button of scaleButtons) {
     button.onclick = () => {
       const next = button.dataset.scale;

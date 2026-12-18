@@ -28,6 +28,10 @@ int tr_capture_list_displays(tr_display_t *out, int max_out) {
         return -1;
     }
 
+    if (!tr_portal_is_hyprland()) {
+        return tr_portal_list_displays(out, max_out);
+    }
+
     const char *argv[] = {"hyprctl", "-j", "monitors", NULL};
     char *json = NULL;
     size_t json_len = 0;
@@ -90,6 +94,9 @@ int tr_capture_list_displays(tr_display_t *out, int max_out) {
 
 int tr_capture_ensure_headless(int width, int height, int fps, float scale,
                                char *out_name, size_t out_cap) {
+    if (!tr_portal_is_hyprland()) {
+        return tr_portal_ensure_headless(width, height, fps, scale, out_name, out_cap);
+    }
     if (width <= 0)  width = 1920;
     if (height <= 0) height = 1080;
     if (fps <= 0)    fps = 60;
@@ -160,8 +167,107 @@ int tr_capture_ensure_headless(int width, int height, int fps, float scale,
 }
 
 int tr_capture_remove_headless(const char *name) {
+    if (!tr_portal_is_hyprland()) {
+        return tr_portal_remove_headless(name);
+    }
     const char *target = (name && name[0]) ? name : "TAILREMOTE";
     const char *argv[] = {"hyprctl", "output", "remove", target, NULL};
+    return run_hyprctl(argv, NULL, NULL);
+}
+
+int tr_capture_list_display_modes(const char *display_id, tr_display_mode_t *out, int max_out) {
+    if (!display_id || !display_id[0] || !out || max_out <= 0) return 0;
+    if (!tr_portal_is_hyprland()) {
+        return tr_portal_list_display_modes(display_id, out, max_out);
+    }
+
+    const char *argv[] = {"hyprctl", "-j", "monitors", NULL};
+    char *json = NULL;
+    size_t json_len = 0;
+    if (run_hyprctl(argv, &json, &json_len) != 0 || !json) {
+        free(json);
+        return 0;
+    }
+    tr_jv_t *root = tr_json_parse(json, json_len);
+    free(json);
+    if (!tr_jv_is_arr(root)) {
+        tr_json_free(root);
+        return 0;
+    }
+
+    int count = 0;
+    size_t n = tr_jv_len(root);
+    for (size_t i = 0; i < n; ++i) {
+        const tr_jv_t *m = tr_jv_at(root, i);
+        if (!tr_jv_is_obj(m)) continue;
+        const char *mon_name = tr_jv_str(tr_jv_get(m, "name"), "");
+        if (strcmp(mon_name, display_id) != 0) continue;
+        const tr_jv_t *avail = tr_jv_get(m, "availableModes");
+        if (!tr_jv_is_arr(avail)) break;
+        size_t am_n = tr_jv_len(avail);
+        for (size_t j = 0; j < am_n && count < max_out; ++j) {
+            const char *ms = tr_jv_str(tr_jv_at(avail, j), "");
+            int pw = 0, ph = 0;
+            if (sscanf(ms, "%dx%d", &pw, &ph) == 2 && pw >= 640 && ph >= 480) {
+                bool dup1 = false;
+                for (int k = 0; k < count; ++k) {
+                    if (out[k].logical_w == pw && out[k].logical_h == ph && out[k].scale == 1) {
+                        dup1 = true;
+                        break;
+                    }
+                }
+                if (!dup1 && count < max_out) {
+                    out[count].logical_w = pw;
+                    out[count].logical_h = ph;
+                    out[count].scale = 1;
+                    count++;
+                }
+                if ((pw % 2) == 0 && (ph % 2) == 0 && (pw / 2) >= 640 && (ph / 2) >= 480) {
+                    int lw2 = pw / 2, lh2 = ph / 2;
+                    bool dup2 = false;
+                    for (int k = 0; k < count; ++k) {
+                        if (out[k].logical_w == lw2 && out[k].logical_h == lh2 && out[k].scale == 2) {
+                            dup2 = true;
+                            break;
+                        }
+                    }
+                    if (!dup2 && count < max_out) {
+                        out[count].logical_w = lw2;
+                        out[count].logical_h = lh2;
+                        out[count].scale = 2;
+                        count++;
+                    }
+                }
+            }
+        }
+        break;
+    }
+    tr_json_free(root);
+    return count;
+}
+
+int tr_capture_set_display_mode(const char *display_id, int logical_w, int logical_h, bool hidpi) {
+    if (!display_id || !display_id[0] || logical_w < 640 || logical_h < 480) return -1;
+    if (!tr_portal_is_hyprland()) {
+        return tr_portal_set_display_mode(display_id, logical_w, logical_h, hidpi);
+    }
+    int sc = hidpi ? 2 : 1;
+    int pw = logical_w * sc;
+    int ph = logical_h * sc;
+    char rule[128];
+    snprintf(rule, sizeof(rule), "%s,%dx%d@60,auto,%d", display_id, pw, ph, sc);
+    const char *argv[] = {"hyprctl", "keyword", "monitor", rule, NULL};
+    return run_hyprctl(argv, NULL, NULL);
+}
+
+int tr_capture_restore_display_mode(const char *display_id) {
+    if (!display_id || !display_id[0]) return -1;
+    if (!tr_portal_is_hyprland()) {
+        return tr_portal_restore_display_mode(display_id);
+    }
+    char rule[128];
+    snprintf(rule, sizeof(rule), "%s,preferred,auto,1", display_id);
+    const char *argv[] = {"hyprctl", "keyword", "monitor", rule, NULL};
     return run_hyprctl(argv, NULL, NULL);
 }
 
@@ -191,6 +297,9 @@ static bool json_has_dpms_off(const char *json, size_t json_len) {
 }
 
 void tr_capture_wake_dpms(void) {
+    if (!tr_portal_is_hyprland()) {
+        return;
+    }
     const char *argv_mon[] = {"hyprctl", "-j", "monitors", NULL};
     char *json = NULL;
     size_t json_len = 0;
@@ -255,7 +364,7 @@ static void tr_hypr_headless_cursor_hide_release_locked(tr_capture_t *cap) {
 }
 
 void tr_capture_release_cursor_hide(tr_capture_t *cap) {
-    if (!cap) {
+    if (!cap || !tr_portal_is_hyprland()) {
         return;
     }
     pthread_mutex_lock(&g_cursor_hide_mu);
@@ -264,7 +373,7 @@ void tr_capture_release_cursor_hide(tr_capture_t *cap) {
 }
 
 void tr_capture_sync_cursor_hide(tr_capture_t *cap) {
-    if (!cap) {
+    if (!cap || !tr_portal_is_hyprland()) {
         return;
     }
     pthread_mutex_lock(&g_cursor_hide_mu);
